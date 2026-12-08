@@ -27,6 +27,7 @@ Keep the product name **SpaceLens**. The DaisyDisk screenshots supplied during i
 - `Scripts/package_app.sh` — release build, `.app` assembly, and stable-identity signing with an ad-hoc fallback.
 - `Scripts/resolve_signing_identity.sh` — selects the configured or local development signing identity.
 - `Support/Info.plist.in` — app-bundle metadata template.
+- `Support/SpaceLensIcon.svg` — app-icon source; edit it, then regenerate `SpaceLensIcon.png` with `Scripts/generate_app_icon.sh`.
 - `dist/SpaceLens.app` — generated app bundle; do not edit by hand.
 
 ## Required Commands

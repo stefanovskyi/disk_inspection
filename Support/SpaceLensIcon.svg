@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!--
+    SpaceLens app icon. Source of Support/SpaceLensIcon.png; render it with
+    Scripts/generate_app_icon.sh. A two-ring storage map on the 824-point
+    macOS icon grid: angle is size, each ring one level deeper, and the open
+    wedge at the upper left is free space, as at a volume root in the app.
+    Colors come from SpaceTheme.accent and SpacePalette (dark appearance).
+  -->
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#223141"/>
+      <stop offset="1" stop-color="#0B1117"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.20"/>
+      <stop offset="0.45" stop-color="#FFFFFF" stop-opacity="0.04"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.08"/>
+    </linearGradient>
+    <filter id="drop-shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="16"/>
+    </filter>
+  </defs>
+
+  <rect x="100" y="110" width="824" height="824" rx="185" fill="#000000" opacity="0.32" filter="url(#drop-shadow)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#background)"/>
+  <rect x="102" y="102" width="820" height="820" rx="183" fill="none" stroke="url(#rim)" stroke-width="4"/>
+
+  <use xlink:href="#chart" filter="url(#glow)" opacity="0.35"/>
+  <g id="chart" stroke-width="28" stroke-linejoin="round">
+    <!-- Inner ring: top-level folders. Angles run clockwise from 12 o'clock. -->
+    <!-- Teal: 0°–165° -->
+    <path fill="#35B8C8" stroke="#35B8C8" d="M 537.00 289.40 A 224 224 0 0 1 593.76 720.55 L 578.10 662.09 A 164 164 0 0 0 537.00 349.92 Z"/>
+    <!-- Blue: 165°–252° -->
+    <path fill="#4683DE" stroke="#4683DE" d="M 545.47 733.49 A 224 224 0 0 1 308.02 604.56 L 365.58 585.86 A 164 164 0 0 0 529.80 675.03 Z"/>
+    <!-- Violet: 252°–312° -->
+    <path fill="#8A5CF0" stroke="#8A5CF0" d="M 292.57 557.01 A 224 224 0 0 1 329.85 381.63 L 374.82 422.12 A 164 164 0 0 0 350.12 538.31 Z"/>
+    <!-- Outer ring: one level deeper, lighter like the chart's deeper levels. -->
+    <!-- Teal: 0°–112° -->
+    <path fill="#6FD0DC" stroke="#6FD0DC" d="M 537.00 194.98 A 318 318 0 0 1 815.30 607.58 L 768.77 588.78 A 268 268 0 0 0 537.00 245.17 Z"/>
+    <!-- Blue: 165°–224° -->
+    <path fill="#79A3EA" stroke="#79A3EA" d="M 569.90 824.68 A 318 318 0 0 1 309.77 757.41 L 344.63 721.31 A 268 268 0 0 0 556.91 776.21 Z"/>
+    <!-- Violet: 252°–290° -->
+    <path fill="#AE8CF5" stroke="#AE8CF5" d="M 202.77 586.19 A 318 318 0 0 1 205.55 427.07 L 252.71 444.23 A 268 268 0 0 0 250.50 570.68 Z"/>
+  </g>
+</svg>
