@@ -16,6 +16,7 @@ Keep the product name **SpaceLens**. The DaisyDisk screenshots supplied during i
 - `Sources/SpaceLens/Services/VolumeDiscovery.swift` — mounted-volume discovery.
 - `Sources/SpaceLens/Services/ScanCoordinator.swift` — FIFO queue that bounds how many scans and analyses run at once.
 - `Sources/SpaceLens/Services/LocalStorageReset.swift` and `ApplicationRelauncher.swift` — clear the app's own stored state and relaunch it as on first launch.
+- `Sources/SpaceLens/Models/AppUpdate.swift`, `Services/UpdateChecker.swift`, `ViewModels/AppUpdateStore.swift`, and `Views/UpdateBannerView.swift` — update notices: version comparison and check policy, the GitHub request, notice state and preferences, and the banner.
 - `Sources/SpaceLens/ViewModels/AppViewModel.swift` — application state, navigation, scanning, and macOS actions.
 - `Sources/SpaceLens/Views/` — SwiftUI interface and interactive sunburst chart.
 - `Sources/SpaceLens/Support/` — formatting, design tokens, and the product identification in `BrandLogo`, `BrandLogoCatalog`, and `StorageItemIcon`.
@@ -69,6 +70,7 @@ Do not hard-code this compatibility override into application source code.
 - Treat mounted-volume notifications as refresh signals. Do not automatically begin an expensive scan when a disk is mounted.
 - Preserve the Full Disk Access explanation. macOS privacy restrictions are expected and are not application failures.
 - Gate startup-disk scans on the Full Disk Access preflight. The user must be able to open the macOS privacy pane, cancel, or explicitly continue with current access; folder scans must not be gated.
+- The update check in `GitHubReleaseFetcher` is the only network request. It reads GitHub's latest release without credentials and must never send scan data, download a release, or install, replace, or modify the app. Ask before the first automatic check, check automatically at most once a day, and only from a packaged `.app`. Open only HTTPS links on github.com.
 
 ## Architecture and State
 

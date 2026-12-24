@@ -256,7 +256,142 @@ struct SpaceLensSelfTests {
         try navigationHistoryRetracesVisitsAndPrunesRemovedLocations()
         try driveShortcutsFollowMountedVolumeOrder()
         try localStorageResetRemovesOnlyAppStorage()
-        print("SpaceLens self-tests passed (44/44)")
+        try appUpdatesOfferOnlyNewerGitHubReleases()
+        try await appUpdateStoreAsksBeforeCheckingAndHonorsChoices()
+        print("SpaceLens self-tests passed (46/46)")
+    }
+
+    private static func appUpdatesOfferOnlyNewerGitHubReleases() throws {
+        guard let installed = AppVersion("1.5.1"), let tagged = AppVersion("v1.6.0"),
+              AppVersion("1.6") == tagged, AppVersion("1.9.9")! < AppVersion("1.10.0")!,
+              tagged.description == "1.6.0" else {
+            throw SelfTestFailure.failed("Release versions were not read or compared numerically")
+        }
+        for text in ["", "latest", "1.6.0-beta", "1..2", "1.2.3.4.5"] where AppVersion(text) != nil {
+            throw SelfTestFailure.failed("\(text) was read as a release version")
+        }
+
+        let base = "https://github.com/stefanovskyi/disk_inspection/releases"
+        let reply = """
+        {"tag_name": "v1.6.0", "html_url": "\(base)/tag/v1.6.0", "draft": false, "prerelease": false, "assets": [
+          {"name": "SpaceLens-1.6.0-macos-arm64.dmg.sha256", "browser_download_url": "\(base)/download/v1.6.0/SpaceLens-1.6.0-macos-arm64.dmg.sha256"},
+          {"name": "SpaceLens-1.6.0-macos-arm64.dmg", "browser_download_url": "\(base)/download/v1.6.0/SpaceLens-1.6.0-macos-arm64.dmg"}
+        ]}
+        """
+        let gitHubRelease = try JSONDecoder().decode(GitHubRelease.self, from: Data(reply.utf8))
+        guard let release = AppRelease(gitHubRelease: gitHubRelease, architecture: "arm64"),
+              release.version == tagged,
+              release.downloadURL?.lastPathComponent == "SpaceLens-1.6.0-macos-arm64.dmg",
+              AppRelease(gitHubRelease: gitHubRelease, architecture: "x86_64")?.downloadURL == nil else {
+            throw SelfTestFailure.failed("The GitHub release or its disk image was not read")
+        }
+        let page = URL(string: "\(base)/tag/v2.0.0")!
+        for unofferable in [
+            GitHubRelease(tagName: "v2.0.0", htmlURL: page, draft: true, prerelease: false, assets: []),
+            GitHubRelease(tagName: "v2.0.0", htmlURL: page, draft: false, prerelease: true, assets: []),
+            GitHubRelease(tagName: "nightly", htmlURL: page, draft: false, prerelease: false, assets: []),
+            GitHubRelease(tagName: "v2.0.0", htmlURL: URL(string: "https://example.com/v2.0.0")!, draft: false, prerelease: false, assets: [])
+        ] where AppRelease(gitHubRelease: unofferable) != nil {
+            throw SelfTestFailure.failed("A draft, pre-release, unreadable tag, or non-GitHub page was offered")
+        }
+
+        let lastCheck = Date(timeIntervalSince1970: 1_000_000)
+        guard UpdateCheckPolicy.isAutomaticCheckDue(lastCheck: nil, now: lastCheck),
+              !UpdateCheckPolicy.isAutomaticCheckDue(lastCheck: lastCheck, now: lastCheck.addingTimeInterval(23 * 3_600)),
+              UpdateCheckPolicy.isAutomaticCheckDue(lastCheck: lastCheck, now: lastCheck.addingTimeInterval(24 * 3_600)),
+              UpdateCheckPolicy.isAutomaticCheckDue(lastCheck: lastCheck, now: lastCheck.addingTimeInterval(-60)) else {
+            throw SelfTestFailure.failed("Automatic update checks did not run at most once a day")
+        }
+        guard UpdateCheckPolicy.offers(release, to: installed, skippedVersion: nil, isManualCheck: false),
+              !UpdateCheckPolicy.offers(release, to: tagged, skippedVersion: nil, isManualCheck: true),
+              !UpdateCheckPolicy.offers(release, to: installed, skippedVersion: tagged, isManualCheck: false),
+              UpdateCheckPolicy.offers(release, to: installed, skippedVersion: tagged, isManualCheck: true) else {
+            throw SelfTestFailure.failed("Updates were offered when not newer, or skips were ignored")
+        }
+        let banner = UpdateBanner.available(release, currentVersion: installed)
+        guard banner.message(remindsAboutFullDiskAccess: true).contains("Full Disk Access"),
+              !banner.message(remindsAboutFullDiskAccess: false).contains("Full Disk Access") else {
+            throw SelfTestFailure.failed("The Full Disk Access reminder did not follow signing")
+        }
+    }
+
+    @MainActor
+    private static func appUpdateStoreAsksBeforeCheckingAndHonorsChoices() async throws {
+        let domain = "local.spacelens.selftest.updates.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: domain) else {
+            throw SelfTestFailure.failed("Could not create isolated defaults for the update test")
+        }
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let base = "https://github.com/stefanovskyi/disk_inspection/releases"
+        let fetcher = SelfTestReleaseFetcher(.success(GitHubRelease(
+            tagName: "v1.6.0",
+            htmlURL: URL(string: "\(base)/tag/v1.6.0")!,
+            draft: false,
+            prerelease: false,
+            assets: [.init(
+                name: "SpaceLens-1.6.0-macos-arm64.dmg",
+                browserDownloadURL: URL(string: "\(base)/download/v1.6.0/SpaceLens-1.6.0-macos-arm64.dmg")!
+            )]
+        )))
+        var now = Date(timeIntervalSince1970: 2_000_000)
+        var opened: [URL] = []
+        func makeStore(version: AppVersion?) -> AppUpdateStore {
+            AppUpdateStore(
+                fetcher: fetcher,
+                defaults: defaults,
+                currentVersion: version,
+                architecture: "arm64",
+                remindsAboutFullDiskAccess: true,
+                now: { now },
+                openURL: { opened.append($0) }
+            )
+        }
+
+        let development = makeStore(version: nil)
+        development.applicationBecameActive()
+        development.checkNow()
+        guard development.banner == nil, fetcher.callCount == 0 else {
+            throw SelfTestFailure.failed("A development build checked for updates")
+        }
+
+        let store = makeStore(version: AppVersion("1.5.1"))
+        store.applicationBecameActive()
+        guard store.banner == .askAboutAutomaticChecks, fetcher.callCount == 0 else {
+            throw SelfTestFailure.failed("SpaceLens checked before asking about automatic checks")
+        }
+        store.allowAutomaticChecks()
+        await store.checkTask?.value
+        guard case .available = store.banner, fetcher.callCount == 1,
+              defaults.string(forKey: AppUpdateStore.automaticChecksKey) == "on" else {
+            throw SelfTestFailure.failed("Allowing automatic checks did not check and offer the update")
+        }
+
+        store.skipOfferedVersion()
+        now = now.addingTimeInterval(25 * 3_600)
+        store.applicationBecameActive()
+        await store.checkTask?.value
+        guard store.banner == nil, fetcher.callCount == 2 else {
+            throw SelfTestFailure.failed("A skipped version was offered by an automatic check")
+        }
+        store.checkNow()
+        await store.checkTask?.value
+        store.download()
+        guard opened.last?.lastPathComponent == "SpaceLens-1.6.0-macos-arm64.dmg", store.banner == nil else {
+            throw SelfTestFailure.failed("A menu check did not offer the skipped version, or Download opened the wrong link")
+        }
+
+        fetcher.result = .failure(.unreachable)
+        now = now.addingTimeInterval(25 * 3_600)
+        store.applicationBecameActive()
+        await store.checkTask?.value
+        guard store.banner == nil else {
+            throw SelfTestFailure.failed("A failed automatic check showed a notice")
+        }
+        store.checkNow()
+        await store.checkTask?.value
+        guard store.banner == .checkFailed(.unreachable) else {
+            throw SelfTestFailure.failed("A failed menu check was not reported")
+        }
     }
 
     private static func localStorageResetRemovesOnlyAppStorage() throws {
@@ -2097,6 +2232,31 @@ private final class ParallelDirectoryReadProbe: @unchecked Sendable {
         lock.lock()
         activeReads -= 1
         lock.unlock()
+    }
+}
+
+private final class SelfTestReleaseFetcher: ReleaseFetching, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedResult: Result<GitHubRelease, UpdateCheckFailure>
+    private var calls = 0
+
+    init(_ result: Result<GitHubRelease, UpdateCheckFailure>) {
+        storedResult = result
+    }
+
+    var result: Result<GitHubRelease, UpdateCheckFailure> {
+        get { lock.withLock { storedResult } }
+        set { lock.withLock { storedResult = newValue } }
+    }
+
+    var callCount: Int { lock.withLock { calls } }
+
+    func latestRelease() async throws -> GitHubRelease {
+        let result = lock.withLock {
+            calls += 1
+            return storedResult
+        }
+        return try result.get()
     }
 }
 

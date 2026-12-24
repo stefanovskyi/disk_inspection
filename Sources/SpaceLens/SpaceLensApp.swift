@@ -38,6 +38,19 @@ struct SpaceLensApp: App {
         .windowResizability(.contentMinSize)
         .windowToolbarStyle(.unifiedCompact)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { model.updates.checkNow() }
+                    .disabled(!model.updates.canCheck || model.updates.isChecking)
+                Toggle(
+                    "Check for Updates Automatically",
+                    isOn: Binding(
+                        get: { model.updates.automaticChecks == .on },
+                        set: { model.updates.setAutomaticChecks($0) }
+                    )
+                )
+                .disabled(!model.updates.canCheck)
+            }
+
             CommandGroup(after: .newItem) {
                 Button(AppShortcut.scanFolder.title) { model.chooseFolder() }
                     .keyboardShortcut(AppShortcut.scanFolder.shortcut)

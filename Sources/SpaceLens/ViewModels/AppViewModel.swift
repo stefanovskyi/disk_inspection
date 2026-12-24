@@ -95,6 +95,7 @@ final class AppViewModel {
     let aiCodingTools: AICodingToolsStore
     let aiModelsAndRuntimes: AIModelsAndRuntimesStore
     let developerStorage: DeveloperStorageStore
+    let updates: AppUpdateStore
     @ObservationIgnored let scanFacts = ScanFactRotation()
     var errorMessage: String?
 
@@ -130,6 +131,7 @@ final class AppViewModel {
         developerStorageAnalyzer: any DeveloperStorageAnalyzing = DeveloperStorageAnalyzer(),
         fullDiskAccessChecker: FullDiskAccessChecker = FullDiskAccessChecker(),
         previousScanStore: PreviousScanStore = PreviousScanStore(),
+        updates: AppUpdateStore? = nil,
         maximumConcurrentActivities: Int = ScanCoordinator.defaultMaximumConcurrentActivities
     ) {
         let scanCoordinator = ScanCoordinator(maximumConcurrentActivities: maximumConcurrentActivities)
@@ -151,6 +153,7 @@ final class AppViewModel {
             analyzer: developerStorageAnalyzer,
             scanCoordinator: scanCoordinator
         )
+        self.updates = updates ?? AppUpdateStore.live()
         refreshVolumes()
         observeVolumeChanges()
         observeApplicationActivation()
@@ -1248,6 +1251,7 @@ final class AppViewModel {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.resumePendingOperationIfAuthorized()
+                self?.updates.applicationBecameActive()
             }
         }
     }

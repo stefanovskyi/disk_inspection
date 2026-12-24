@@ -20,6 +20,7 @@ SpaceLens is a native, read-only macOS storage inspector. It maps disks and fold
 - Inventories Ollama, LM Studio, llama.cpp, Hugging Face Hub caches, and standalone GGUF or SafeTensors models.
 - Breaks down Node.js/Web, Python, and Java/JVM storage into projects, tool-managed data, shared stores, and unattributed items.
 - Keeps completed results for the app session and opens inspected locations in Finder or Terminal.
+- Tells you when a newer release is on GitHub, with links to download it and read what changed. It never installs anything itself.
 
 The chart supports hover details, click-to-drill navigation, breadcrumbs, context actions, keyboard navigation, and an accessible text alternative. Symbolic links are never followed, scans stay on the selected filesystem, and inaccessible locations do not abort the rest of a scan.
 
@@ -57,6 +58,12 @@ shasum -a 256 ~/Downloads/SpaceLens-*.dmg
 After moving `SpaceLens.app` to Applications, try to open it once. If macOS blocks it and you trust the downloaded file and its checksum, open **System Settings > Privacy & Security**, scroll to **Security**, click **Open Anyway**, then confirm **Open**. Apple documents this exception process in [Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/mh40616/mac).
 
 This exception does not make the app signed or notarized. Do not disable Gatekeeper globally. Developer ID signing and notarization are tracked in [issue #1](https://github.com/stefanovskyi/disk_inspection/issues/1).
+
+### Updates
+
+On first launch, SpaceLens asks whether to check for updates automatically. If you agree, it checks GitHub once a day and shows a notice at the top of the window when a newer release is out: **Download** opens the disk image in your browser, **What's New** opens the release page, and **Skip This Version** hides that release until a newer one appears. Install the update the same way as the first time. Because releases are ad-hoc signed, macOS removes Full Disk Access from each new build, so remove the old SpaceLens entry from **System Settings > Privacy & Security > Full Disk Access** and add the new app.
+
+Choose **SpaceLens > Check for Updates…** to check at any time, or turn **SpaceLens > Check for Updates Automatically** on or off. Builds started with `swift run` have no version number and do not check.
 
 ## Analysis examples
 
@@ -103,6 +110,8 @@ SpaceLens checks for Full Disk Access before starting a scan or analysis so prot
 ## Privacy and safety
 
 SpaceLens never deletes, moves, or modifies scanned files. Its analyses read filesystem metadata and only the bounded manifests, configuration fields, and model headers needed for classification. They do not launch detected tools or package managers, and do not inspect source code, conversations, credentials, or model weights.
+
+The update check is the only network request SpaceLens makes. It asks GitHub's public API for the latest release of this repository, sending no account, token, or cookies, only a `SpaceLens/<version>` user-agent that GitHub requires. Nothing about your disks or files is sent. Like any web request, GitHub can see your network address. Scan results never leave your Mac.
 
 To start over as on first launch, choose **File > Reset SpaceLens…**. After confirmation, SpaceLens stops running scans, removes its own saved scan summaries (`~/Library/Application Support/SpaceLens`), preferences, caches, and saved window state, then quits and reopens. Scanned files are not touched, and the Full Disk Access setting stays under the control of System Settings.
 

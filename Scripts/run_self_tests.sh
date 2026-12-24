@@ -55,6 +55,8 @@ swiftc \
     "$project_dir/Sources/SpaceLens/Services/PreviousScanStore.swift" \
     "$project_dir/Sources/SpaceLens/Services/LocalStorageReset.swift" \
     "$project_dir/Sources/SpaceLens/Services/ScanCoordinator.swift" \
+    "$project_dir/Sources/SpaceLens/Models/AppUpdate.swift" \
+    "$project_dir/Sources/SpaceLens/ViewModels/AppUpdateStore.swift" \
     "$project_dir/Scripts/SelfTests.swift" \
     -o "$temporary_dir/SpaceLensSelfTests"
 

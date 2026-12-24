@@ -3,6 +3,7 @@ import SwiftUI
 struct AppRootView: View {
     @Environment(AppViewModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var isSidebarVisible: Bool
     @Binding var isInspectorVisible: Bool
     @Binding var isShowingKeyboardShortcuts: Bool
@@ -24,6 +25,7 @@ struct AppRootView: View {
             }
 
             mainContent(theme: theme)
+                .overlay(alignment: .top) { updateBanner }
         }
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
@@ -241,6 +243,8 @@ struct AppRootView: View {
             )
         }
         .animation(.easeOut(duration: 0.16), value: model.errorMessage)
+        .animation(.easeOut(duration: 0.18), value: model.updates.banner)
+        .task { model.updates.applicationBecameActive() }
         .onChange(of: model.activityCount) { previousCount, count in
             // The sidebar is the only place progress is shown.
             if count > previousCount { isSidebarVisible = true }
@@ -383,6 +387,16 @@ struct AppRootView: View {
         .onChange(of: model.selectedSection) {
             smallerItemsSelection = nil
             selectedItem = nil
+        }
+    }
+
+    @ViewBuilder
+    private var updateBanner: some View {
+        if let banner = model.updates.banner {
+            UpdateBannerView(store: model.updates, banner: banner)
+                // Leaves room for an error banner, which spans the whole window.
+                .padding(.top, model.errorMessage == nil ? 12 : 72)
+                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
         }
     }
 
