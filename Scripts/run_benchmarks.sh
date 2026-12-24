@@ -75,6 +75,32 @@ swiftc \
     "$project_dir/Sources/SpaceLens/Services/BulkDirectoryReader.swift" \
     "$project_dir/Sources/SpaceLens/Services/DiskScanner.swift" \
     "$project_dir/Sources/SpaceLens/Services/FullDiskAccessChecker.swift" \
+    "$project_dir/Sources/SpaceLens/Features/AICodingTools/Domain/AICodingToolInstallations.swift" \
+    "$project_dir/Sources/SpaceLens/Features/AICodingTools/Domain/AICodingToolsReport.swift" \
+    "$project_dir/Sources/SpaceLens/Features/DeveloperStorage/Domain/DeveloperStorageReport.swift" \
+    "$project_dir/Sources/SpaceLens/Models/PreviousScanSummary.swift" \
+    "$project_dir/Sources/SpaceLens/Support/BrandLogo.swift" \
+    "$project_dir/Sources/SpaceLens/Support/Formatters.swift" \
+    "$project_dir/Sources/SpaceLens/Features/AICodingTools/Analysis/AICodingRootDescriptor.swift" \
+    "$project_dir/Sources/SpaceLens/Features/AICodingTools/Analysis/AICodingInstallationsDetector.swift" \
+    "$project_dir/Sources/SpaceLens/Features/AICodingTools/Analysis/AICodingToolsAnalyzer.swift" \
+    "$project_dir/Sources/SpaceLens/Features/DeveloperStorage/Analysis/DeveloperStorageDescriptor.swift" \
+    "$project_dir/Sources/SpaceLens/Features/DeveloperStorage/Catalogs/DeveloperStorageCatalog.swift" \
+    "$project_dir/Sources/SpaceLens/Features/DeveloperStorage/Analysis/DeveloperStorageAnalyzer.swift" \
+    "$project_dir/Sources/SpaceLens/Features/AICodingTools/Catalogs/AICodingCatalogSupport.swift" \
+    "$project_dir/Sources/SpaceLens/Features/AICodingTools/Catalogs/AICodingInstallationDefinition.swift" \
+    "$project_dir/Sources/SpaceLens/Features/AICodingTools/Catalogs/AICodingToolsCatalog.swift" \
+    "$project_dir/Sources/SpaceLens/Features/AICodingTools/Catalogs/AntigravityCatalog.swift" \
+    "$project_dir/Sources/SpaceLens/Features/AICodingTools/Catalogs/ClaudeProjectDisplayNames.swift" \
+    "$project_dir/Sources/SpaceLens/Features/AICodingTools/Catalogs/ClaudeCodeCatalog.swift" \
+    "$project_dir/Sources/SpaceLens/Features/AICodingTools/Catalogs/CodexCatalog.swift" \
+    "$project_dir/Sources/SpaceLens/Features/AICodingTools/Catalogs/CursorCatalog.swift" \
+    "$project_dir/Sources/SpaceLens/Features/AICodingTools/Catalogs/OpenCodeCatalog.swift" \
+    "$project_dir/Sources/SpaceLens/Features/AICodingTools/Catalogs/T3CodeCatalog.swift" \
+    "$project_dir/Sources/SpaceLens/Features/AIModelsAndRuntimes/Domain/AIModelsAndRuntimesReport.swift" \
+    "$project_dir/Sources/SpaceLens/Features/AIModelsAndRuntimes/Analysis/AIModelInventoryParsers.swift" \
+    "$project_dir/Sources/SpaceLens/Features/AIModelsAndRuntimes/Analysis/AIModelsDiscovery.swift" \
+    "$project_dir/Sources/SpaceLens/Features/AIModelsAndRuntimes/Analysis/AIModelsAndRuntimesAnalyzer.swift" \
     "$project_dir/Scripts/BenchmarkReporting.swift" \
     "$project_dir/Scripts/Benchmarks.swift" \
     -o "$temporary_dir/SpaceLensBenchmarks"

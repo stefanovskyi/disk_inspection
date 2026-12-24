@@ -363,6 +363,63 @@ final class DeveloperStorageAnalyzerTests: XCTestCase {
         XCTAssertEqual(python.locations.first?.uniqueSize, 0)
     }
 
+    func testAppliesTheMostSpecificRuleAndTheFirstOneOnTies() async throws {
+        let root = temporaryDirectory(named: "Rule s #1 e\u{301}")
+        let deep = root.appendingPathComponent("cache/environments/deep", isDirectory: true)
+        try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for path in [
+            "loose.bin", "cache-sibling", "cache/package.bin", "cache/environments/deep/python"
+        ] {
+            try Data(repeating: 0x41, count: 4_096).write(to: root.appendingPathComponent(path))
+        }
+
+        let descriptor = DeveloperArtifactDescriptor(
+            ecosystemID: .python,
+            scope: .shared,
+            kind: .toolchains,
+            name: "Rules",
+            url: root,
+            rules: [
+                .init("cache", kind: .sharedCaches),
+                .init("cache/environments", kind: .environments),
+                .init("cache/environments", kind: .buildOutputs),
+                .init("cache", kind: .installedTools)
+            ]
+        )
+        let report = try await DeveloperStorageAnalyzer(descriptors: [descriptor]).analyze(
+            request: DeveloperStorageRequest(homeDirectory: root, environment: [:], projectContainers: [])
+        )
+        let python = try XCTUnwrap(report.ecosystems.first { $0.id == .python })
+        let location = try XCTUnwrap(python.locations.first)
+        XCTAssertEqual(
+            Dictionary(uniqueKeysWithValues: location.breakdowns.map { ($0.kind, $0.itemCount) }),
+            [
+                .toolchains: 3, // The root, loose.bin, and cache-sibling.
+                .sharedCaches: 2, // cache and package.bin.
+                .environments: 3 // environments, deep, and python.
+            ]
+        )
+    }
+
+    func testMatchesRulesBelowTheFilesystemRoot() {
+        let matcher = DeveloperArtifactMatcher(
+            DeveloperArtifactDescriptor(
+                ecosystemID: .python,
+                scope: .shared,
+                kind: .toolchains,
+                name: "Root",
+                url: URL(fileURLWithPath: "/", isDirectory: true),
+                rules: [.init("opt/cache", kind: .sharedCaches)]
+            )
+        )
+        XCTAssertEqual(matcher.category(for: URL(fileURLWithPath: "/")), .toolchains)
+        XCTAssertEqual(matcher.category(for: URL(fileURLWithPath: "/opt")), .toolchains)
+        XCTAssertEqual(matcher.category(for: URL(fileURLWithPath: "/opt/cache")), .sharedCaches)
+        XCTAssertEqual(matcher.category(for: URL(fileURLWithPath: "/opt/cache/a/b")), .sharedCaches)
+        XCTAssertEqual(matcher.category(for: URL(fileURLWithPath: "/opt/cached")), .toolchains)
+    }
+
     private func temporaryDirectory(named name: String) -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("SpaceLensDeveloper\(name)-\(UUID().uuidString)", isDirectory: true)

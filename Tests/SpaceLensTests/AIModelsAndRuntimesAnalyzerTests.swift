@@ -88,6 +88,85 @@ final class AIModelsAndRuntimesAnalyzerTests: XCTestCase {
         XCTAssertEqual(standalone.locations[0].itemCount, 1)
     }
 
+    func testHuggingFaceRepositoriesAreReportedWithoutRetainedCandidates() async throws {
+        let root = temporaryDirectory(named: "HuggingFace")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileManager = FileManager.default
+        let digest = String(repeating: "a", count: 64)
+        let blobSize = 1_048_576
+        func repo(_ name: String) throws -> URL {
+            let url = root.appendingPathComponent(name, isDirectory: true)
+            for folder in ["blobs", "refs", "snapshots/main"] {
+                try fileManager.createDirectory(
+                    at: url.appendingPathComponent(folder, isDirectory: true),
+                    withIntermediateDirectories: true
+                )
+            }
+            return url
+        }
+
+        let first = try repo("models--org--first")
+        let firstBlob = first.appendingPathComponent("blobs/\(digest)")
+        try Data(repeating: 0x41, count: blobSize).write(to: firstBlob)
+        try Data("main".utf8).write(to: first.appendingPathComponent("refs/main"))
+        try fileManager.createSymbolicLink(
+            at: first.appendingPathComponent("snapshots/main/weights-Q4_K_M.gguf"),
+            withDestinationURL: firstBlob
+        )
+        // The same blob hard-linked into a second repository belongs to both models but takes up
+        // space once.
+        let second = try repo("models--org--second")
+        try fileManager.linkItem(at: firstBlob, to: second.appendingPathComponent("blobs/\(digest)"))
+        try fileManager.createSymbolicLink(
+            at: second.appendingPathComponent("snapshots/main/model.safetensors"),
+            withDestinationURL: second.appendingPathComponent("blobs/\(digest)")
+        )
+        try fileManager.createDirectory(
+            at: root.appendingPathComponent("datasets--org--data", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+
+        let discovery = AIModelsDiscoveryResult(
+            roots: [
+                .init(
+                    runtimeID: .huggingFace,
+                    name: "Hub fixture",
+                    url: root,
+                    purpose: .managed,
+                    modelRoot: root
+                )
+            ],
+            installations: [:]
+        )
+        let report = try await AIModelsAndRuntimesAnalyzer(discovery: discovery).analyze(
+            request: fixtureRequest(home: root)
+        )
+        let hub = try XCTUnwrap(report.runtimes.first { $0.id == .huggingFace })
+        let models = Dictionary(uniqueKeysWithValues: hub.models.map { ($0.displayName, $0) })
+
+        XCTAssertEqual(Set(models.keys), ["org/first", "org/second"])
+        XCTAssertEqual(models["org/first"]?.primaryURL.path, first.standardizedFileURL.path)
+        XCTAssertEqual(models["org/first"]?.format, .gguf)
+        XCTAssertEqual(models["org/first"]?.quantization, "Q4_K_M")
+        XCTAssertEqual(models["org/second"]?.format, .safetensors)
+        XCTAssertNil(models["org/second"]?.quantization)
+        for model in hub.models {
+            XCTAssertGreaterThanOrEqual(model.allocatedSize, Int64(blobSize))
+            XCTAssertEqual(model.contentDigests, [digest])
+            XCTAssertNotNil(model.duplicateDescription)
+        }
+
+        let categories = Dictionary(uniqueKeysWithValues: hub.categories.map { ($0.category, $0) })
+        XCTAssertEqual(categories[.weights]?.itemCount, 1)
+        XCTAssertGreaterThanOrEqual(categories[.weights]?.size ?? 0, Int64(blobSize))
+        XCTAssertLessThan(categories[.weights]?.size ?? 0, Int64(blobSize * 2))
+        // Two snapshot folders with a link each, plus refs/main.
+        XCTAssertEqual(categories[.manifests]?.itemCount, 5)
+        // The hub, three repositories, and blobs, refs and snapshots in two of them.
+        XCTAssertEqual(categories[.applicationState]?.itemCount, 10)
+        XCTAssertEqual(hub.locations.first?.itemCount, 16)
+    }
+
     func testDiscoveryHonorsLMStudioPointerAndEnvironmentOverrides() throws {
         let home = temporaryDirectory(named: "Discovery")
         defer { try? FileManager.default.removeItem(at: home) }

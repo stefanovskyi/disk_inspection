@@ -413,37 +413,37 @@ struct AICodingToolsAnalyzer: AICodingToolsAnalyzing, @unchecked Sendable {
     }
 
     static func contains(_ parent: URL, _ child: URL) -> Bool {
-        let parentPath = parent.standardizedFileURL.path
-        let childPath = child.standardizedFileURL.path
-        if parentPath == childPath { return true }
-        if parentPath == "/" { return childPath.hasPrefix("/") }
-        return childPath.hasPrefix(parentPath + "/")
+        StandardizedPathRoot(parent).contains(child.standardizedFileURL.path)
     }
 }
 
 
 private final class AICodingObservationAccumulator: @unchecked Sendable {
     private let lock = NSLock()
-    private let descriptors: [AICodingRootDescriptor]
-    private var values: [String: [AICodingStorageCategory: AICodingMutableMetrics]] = [:]
+    private let matchers: [AICodingRootMatcher]
+    /// Category totals for each matcher, at the same index.
+    private var values: [[AICodingStorageCategory: AICodingMutableMetrics]]
     private var overall = AICodingMutableMetrics()
 
     init(descriptors: [AICodingRootDescriptor]) {
-        self.descriptors = descriptors
+        matchers = descriptors.map(AICodingRootMatcher.init)
+        values = Array(repeating: [:], count: descriptors.count)
     }
 
+    /// Runs for every scanned item on every scanner worker, so items are classified before taking
+    /// the lock. `ScannedFileItem.url` is already standardized.
     func record(_ item: ScannedFileItem) {
+        let path = item.url.path
+        let containingIndices = matchers.indices.filter { matchers[$0].root.contains(path) }
+        let components = containingIndices.isEmpty ? [] : item.url.pathComponents
+        let categories = containingIndices.map { matchers[$0].category(for: components) }
+
         lock.lock()
+        defer { lock.unlock() }
         overall.record(item)
-        for descriptor in descriptors where AICodingToolsAnalyzer.contains(descriptor.url, item.url) {
-            let category = descriptor.category(for: item.url)
-            var categoryValues = values[descriptor.id] ?? [:]
-            var metrics = categoryValues[category] ?? AICodingMutableMetrics()
-            metrics.record(item)
-            categoryValues[category] = metrics
-            values[descriptor.id] = categoryValues
+        for (index, category) in zip(containingIndices, categories) {
+            values[index][category, default: AICodingMutableMetrics()].record(item)
         }
-        lock.unlock()
     }
 
     func snapshot() -> AICodingMutableMetrics {
@@ -455,7 +455,7 @@ private final class AICodingObservationAccumulator: @unchecked Sendable {
     func locationSnapshots() -> [String: [AICodingStorageCategory: AICodingMutableMetrics]] {
         lock.lock()
         defer { lock.unlock() }
-        return values
+        return Dictionary(uniqueKeysWithValues: zip(matchers.map(\.id), values))
     }
 }
 

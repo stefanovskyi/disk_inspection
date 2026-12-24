@@ -85,6 +85,54 @@ final class PreviousScanStoreTests: XCTestCase {
         XCTAssertEqual(restored.name, "Level-6")
     }
 
+    func testCaptureCombinesOmittedChildrenAndAggregates() throws {
+        let root = makeNode(children: [
+            makeChild("tie-10", size: 5),
+            makeChild("Smaller items", size: 40, itemCount: 7, isAggregate: true),
+            makeChild("tie-2", size: 5),
+            makeChild("largest", size: 9),
+            makeChild("tie-1", size: 5, itemCount: 3)
+        ])
+
+        let captured = PreviousScanNode(capturing: root, remainingDepth: 1, childLimit: 3)
+
+        XCTAssertEqual(captured.children.map(\.name), ["largest", "tie-1", "tie-2", "Smaller items"])
+        let aggregate = try XCTUnwrap(captured.children.last)
+        XCTAssertTrue(aggregate.isAggregate)
+        XCTAssertEqual(aggregate.size, 45)
+        XCTAssertEqual(aggregate.itemCount, 8)
+        XCTAssertEqual(captured.children.reduce(Int64(0)) { $0 + $1.size }, 64)
+    }
+
+    func testCaptureAddsNoAggregateWhenEveryChildIsRetained() {
+        let root = makeNode(children: [makeChild("b", size: 1), makeChild("a", size: 1)])
+
+        let captured = PreviousScanNode(capturing: root, remainingDepth: 1, childLimit: 2)
+
+        XCTAssertEqual(captured.children.map(\.name), ["a", "b"])
+        XCTAssertFalse(captured.children.contains(where: \.isAggregate))
+    }
+
+    func testMergingKeepsSummariesFinishedDuringTheLoad() {
+        let scanned = makeVolume(uuid: "SCANNED")
+        let untouched = makeVolume(uuid: "UNTOUCHED")
+        // The clock may have moved back, so a later saved date must not win.
+        let stale = PreviousScanSummary(
+            result: makeResult(childCount: 1), volume: scanned, scannedAt: Date(timeIntervalSince1970: 200)
+        )
+        let fresh = PreviousScanSummary(
+            result: makeResult(childCount: 2), volume: scanned, scannedAt: Date(timeIntervalSince1970: 100)
+        )
+        let saved = PreviousScanSummary(result: makeResult(childCount: 3), volume: untouched)
+
+        let merged = PreviousScanStore.merging(
+            saved: [stale.volumeIdentifier: stale, saved.volumeIdentifier: saved],
+            into: [fresh.volumeIdentifier: fresh]
+        )
+
+        XCTAssertEqual(merged, [fresh.volumeIdentifier: fresh, saved.volumeIdentifier: saved])
+    }
+
     func testCorruptArchiveLoadsAsEmpty() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("SpaceLensPreviousScan-\(UUID().uuidString)", isDirectory: true)
@@ -112,6 +160,32 @@ final class PreviousScanStoreTests: XCTestCase {
         let restored = store.load()
 
         XCTAssertEqual(Set(restored.keys), Set(summaries.map(\.volumeIdentifier)))
+    }
+
+    private func makeNode(children: [FileNodeSnapshot]) -> FileNode {
+        FileNode(
+            rootURL: URL(fileURLWithPath: "/Volumes/Test", isDirectory: true),
+            snapshot: FileNodeSnapshot(
+                name: "Test", size: 64, isDirectory: true, isReadable: true, children: children
+            )
+        )
+    }
+
+    private func makeChild(
+        _ name: String,
+        size: Int64,
+        itemCount: Int = 1,
+        isAggregate: Bool = false
+    ) -> FileNodeSnapshot {
+        FileNodeSnapshot(
+            name: name,
+            size: size,
+            isDirectory: !isAggregate,
+            isReadable: true,
+            children: [],
+            itemCount: itemCount,
+            isAggregate: isAggregate
+        )
     }
 
     private func makeVolume(uuid: String?) -> VolumeInfo {

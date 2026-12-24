@@ -17,9 +17,14 @@ struct PreviousScanStore: Sendable {
     }
 
     func load() -> [String: PreviousScanSummary] {
-        Self.accessLock.lock()
-        defer { Self.accessLock.unlock() }
-        return loadWithoutLocking()
+        Self.withExclusiveAccess { loadWithoutLocking() }
+    }
+
+    /// Keeps reads and writes of the archive apart across every store value.
+    static func withExclusiveAccess<T>(_ body: () throws -> T) rethrows -> T {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        return try body()
     }
 
     private func loadWithoutLocking() -> [String: PreviousScanSummary] {
@@ -29,10 +34,20 @@ struct PreviousScanStore: Sendable {
         return archive.summaries
     }
 
-    func store(_ summary: PreviousScanSummary) throws {
-        Self.accessLock.lock()
-        defer { Self.accessLock.unlock() }
+    /// Adds saved summaries to those already in memory. Summaries in memory come from
+    /// scans finished in this session, so they win over a file read that ends later.
+    static func merging(
+        saved: [String: PreviousScanSummary],
+        into current: [String: PreviousScanSummary]
+    ) -> [String: PreviousScanSummary] {
+        current.merging(saved) { current, _ in current }
+    }
 
+    func store(_ summary: PreviousScanSummary) throws {
+        try Self.withExclusiveAccess { try storeWithoutLocking(summary) }
+    }
+
+    private func storeWithoutLocking(_ summary: PreviousScanSummary) throws {
         var summaries = loadWithoutLocking()
         summaries[summary.volumeIdentifier] = summary
         if summaries.count > Self.retainedSummaryLimit {

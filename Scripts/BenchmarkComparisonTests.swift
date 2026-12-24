@@ -7,6 +7,7 @@ struct BenchmarkComparisonTests {
         try testConfigurationMismatchFailsComparison()
         try testPreviewVariantConfigurationMismatch()
         try testLegacyReportsRemainComparable()
+        try testFixturesMissingFromBaseline()
         try testThresholdValidation()
         print("Benchmark comparison tests passed")
     }
@@ -70,6 +71,56 @@ struct BenchmarkComparisonTests {
             "parallelism mismatch was not explained"
         )
         try expect(!comparison.passed, "configuration mismatch unexpectedly passed")
+    }
+
+    private static func testFixturesMissingFromBaseline() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SpaceLensMissingFixtureTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let baseline = directory.appendingPathComponent("baseline.json")
+        let candidate = directory.appendingPathComponent("candidate.json")
+        try report(scan: 10, throughput: 100, layout: 4, memory: 1_000, parallelism: 8).write(to: baseline)
+        try report(
+            scan: 10,
+            throughput: 100,
+            layout: 4,
+            memory: 1_000,
+            parallelism: 8,
+            additionalFixtureName: "ai-coding-tools"
+        ).write(to: candidate)
+
+        let thresholds = BenchmarkComparisonThresholds(scanPercent: 10, layoutPercent: 10, memoryPercent: 10)
+        let comparison = try BenchmarkReportComparator.compare(
+            baselineURL: baseline,
+            candidateURL: candidate,
+            thresholds: thresholds
+        )
+        try expect(comparison.fixtures.map(\.name) == ["flat"], "only common fixtures should be compared")
+        try expect(comparison.regressions.isEmpty, "a new fixture was reported as a regression")
+        try expect(
+            comparison.configurationDifferences.contains { $0.contains("fixtures") },
+            "the fixture mismatch was not explained"
+        )
+
+        // Fixtures without a chart report zero layout time, which must compare as unchanged.
+        let analysis = directory.appendingPathComponent("analysis.json")
+        let slowerAnalysis = directory.appendingPathComponent("slower-analysis.json")
+        try report(
+            scan: 1, throughput: 100, layout: 0, memory: 1_000, parallelism: 8, fixtureName: "ai-coding-tools"
+        ).write(to: analysis)
+        try report(
+            scan: 80, throughput: 1, layout: 0, memory: 1_000, parallelism: 8, fixtureName: "ai-coding-tools"
+        ).write(to: slowerAnalysis)
+        let analysisComparison = try BenchmarkReportComparator.compare(
+            baselineURL: analysis,
+            candidateURL: slowerAnalysis,
+            thresholds: thresholds
+        )
+        try expect(
+            analysisComparison.regressions == ["ai-coding-tools median scan duration"],
+            "an analysis regression was missed or misattributed"
+        )
     }
 
     private static func testThresholdValidation() throws {
@@ -186,6 +237,7 @@ struct BenchmarkComparisonTests {
         parallelism: Int,
         includeDiagnostics: Bool = true,
         fixtureName: String = "flat",
+        additionalFixtureName: String? = nil,
         mixedDepth: Int = 3,
         fullDiskAccessGranted: Bool? = nil
     ) throws -> Data {
@@ -229,6 +281,11 @@ struct BenchmarkComparisonTests {
                 "rssAfterArenaConstructionBytes": 1_100_000
             ]]
         }
+        var fixtures = [fixture]
+        if let additionalFixtureName {
+            fixture["name"] = additionalFixtureName
+            fixtures.append(fixture)
+        }
         let object: [String: Any] = [
             "schemaVersion": includeDiagnostics ? 3 : 2,
             "runID": "test-run",
@@ -244,7 +301,7 @@ struct BenchmarkComparisonTests {
             ],
             "configuration": [
                 "iterations": 9,
-                "selectedFixtures": [fixtureName],
+                "selectedFixtures": fixtures.compactMap { $0["name"] as? String },
                 "scannerParallelism": parallelism,
                 "directoryBufferSizeBytes": 65_536,
                 "flatFileCount": 12_000,
@@ -257,7 +314,7 @@ struct BenchmarkComparisonTests {
                 "fullDiskAccessGranted": fullDiskAccessGranted.map { $0 as Any } ?? NSNull()
             ],
             "trace": ["requested": false, "template": NSNull()],
-            "fixtures": [fixture]
+            "fixtures": fixtures
         ]
         return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
     }

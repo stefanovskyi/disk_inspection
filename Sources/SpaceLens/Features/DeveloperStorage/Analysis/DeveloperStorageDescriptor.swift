@@ -52,9 +52,8 @@ struct DeveloperArtifactRule: Equatable, Sendable {
         self.kind = kind
     }
 
-    func matches(_ candidate: [String]) -> Bool {
-        candidate.count >= components.count
-            && Array(candidate.prefix(components.count)) == components
+    func matches(_ candidate: [Substring]) -> Bool {
+        candidate.starts(with: components) { $0 == $1 }
     }
 }
 
@@ -103,21 +102,38 @@ struct DeveloperArtifactDescriptor: Equatable, Sendable {
     var id: String {
         "\(ecosystemID.rawValue)|\(scope.rawValue)|\(url.standardizedFileURL.path)"
     }
+}
 
-    func category(for itemURL: URL) -> DeveloperArtifactKind {
-        let rootComponents = url.standardizedFileURL.pathComponents
-        let itemComponents = itemURL.standardizedFileURL.pathComponents
-        guard itemComponents.count >= rootComponents.count else { return kind }
-        let relative = Array(itemComponents.dropFirst(rootComponents.count))
-        return rules.enumerated()
-            .filter { $0.element.matches(relative) }
+/// Assigns items below a descriptor's root to artifact kinds. The rule with the
+/// most components wins, and the earlier rule wins a tie. Prepared once per
+/// location, because it runs for every scanned item.
+struct DeveloperArtifactMatcher: Sendable {
+    private let defaultKind: DeveloperArtifactKind
+    private let rootPathLength: Int
+    private let rulesByPrecedence: [DeveloperArtifactRule]
+
+    init(_ descriptor: DeveloperArtifactDescriptor) {
+        defaultKind = descriptor.kind
+        rootPathLength = descriptor.url.path.utf8.count
+        rulesByPrecedence = descriptor.rules.enumerated()
             .sorted {
                 if $0.element.components.count == $1.element.components.count {
                     return $0.offset < $1.offset
                 }
                 return $0.element.components.count > $1.element.components.count
             }
-            .first?.element.kind ?? kind
+            .map(\.element)
+    }
+
+    /// `itemURL` must be the descriptor's URL or a plain path below it, as
+    /// `ScannedFileItem.url` is.
+    func category(for itemURL: URL) -> DeveloperArtifactKind {
+        guard let deepestRule = rulesByPrecedence.first else { return defaultKind }
+        let relativeComponents = itemURL.path.utf8
+            .dropFirst(rootPathLength)
+            .split(separator: UInt8(ascii: "/"), maxSplits: deepestRule.components.count)
+            .map { Substring($0) }
+        return rulesByPrecedence.first { $0.matches(relativeComponents) }?.kind ?? defaultKind
     }
 }
 

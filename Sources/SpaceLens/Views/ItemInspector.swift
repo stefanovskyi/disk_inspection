@@ -85,11 +85,13 @@ struct ItemInspector: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(selection: directSelection(in: children)) {
-                    ForEach(visibleChildren) { child in
+                    // Prominent children lead the size-sorted list, so a row's position
+                    // is the same whether or not small items are shown.
+                    ForEach(Array(visibleChildren.enumerated()), id: \.element.id) { index, child in
                         InspectorRow(
                             node: child,
                             parentSize: node.size,
-                            hue: HoloPulseStyle.branchHue(at: children.firstIndex { $0.id == child.id } ?? 0),
+                            hue: HoloPulseStyle.branchHue(at: index),
                             select: { selectedItem = child }
                         )
                         .tag(child.id)
@@ -178,8 +180,9 @@ struct ItemInspector: View {
         Binding(
             get: {
                 guard let selectedItem else { return nil }
-                if children.contains(where: { $0.id == selectedItem.id }) {
-                    return selectedItem.id
+                let selectedID = selectedItem.id
+                if children.contains(where: { $0.id == selectedID }) {
+                    return selectedID
                 }
                 let selectedPath = selectedItem.url.standardizedFileURL.path
                 return children.first(where: { child in

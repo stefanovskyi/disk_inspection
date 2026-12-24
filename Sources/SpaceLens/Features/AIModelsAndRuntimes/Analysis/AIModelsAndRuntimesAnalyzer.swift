@@ -62,10 +62,11 @@ struct AIModelsAndRuntimesAnalyzer: AIModelsAndRuntimesAnalyzing, @unchecked Sen
 
             do {
                 let completedBeforeScan = completedLocations
+                let classifier = AIModelsItemClassifier(descriptor)
                 let result = try await scanner.scan(
                     url: descriptor.url,
                     onItem: { item in
-                        accumulator.record(item, descriptor: descriptor)
+                        accumulator.record(item, classifier: classifier)
                     },
                     onProgress: { progress in
                         onProgress(.init(
@@ -510,41 +511,35 @@ private final class AIModelsObservationAccumulator: @unchecked Sendable {
         return overall.size
     }
 
-    func record(_ item: ScannedFileItem, descriptor: AIModelRootDescriptor) {
+    /// Runs for every scanned item on every scanner worker, so the item is classified before taking
+    /// the lock.
+    func record(_ item: ScannedFileItem, classifier: AIModelsItemClassifier) {
+        guard let traits = classifier.traits(of: item) else { return }
+
         lock.lock()
         defer { lock.unlock() }
-        guard descriptor.includes(item.url) else { return }
-
-        if shouldRetainCandidate(item, descriptor: descriptor) {
-            candidateItems[descriptor.id, default: []].append(item)
+        if traits.isCandidate {
+            candidateItems[classifier.id, default: []].append(item)
+        }
+        if let hubFile = traits.hubFile {
+            hubRepos[hubFile.repoPath, default: AIModelsHubRepoObservation()].record(item, file: hubFile)
         }
 
-        if descriptor.runtimeID == .huggingFace {
-            recordHubRepo(item, descriptor: descriptor)
-        }
-
-        guard descriptor.purpose != .standaloneSearch else { return }
+        guard let category = traits.category else { return }
         let isUnique: Bool
         if item.kind == .regular, let identity = item.identity {
             isUnique = globalFileIdentities.insert(identity).inserted
         } else if item.kind == .regular {
-            isUnique = globalFallbackPaths.insert(item.url.standardizedFileURL.path).inserted
+            isUnique = globalFallbackPaths.insert(item.url.path).inserted
         } else {
             isUnique = true
         }
         guard isUnique else { return }
 
-        var location = locationMetrics[descriptor.id] ?? AIModelsMutableMetrics()
-        location.record(item)
-        locationMetrics[descriptor.id] = location
+        locationMetrics[classifier.id, default: AIModelsMutableMetrics()].record(item)
         overall.record(item)
-
-        let category = category(for: item, descriptor: descriptor)
-        var categories = runtimeMetrics[descriptor.runtimeID] ?? [:]
-        var metrics = categories[category] ?? AIModelsMutableMetrics()
-        metrics.record(item)
-        categories[category] = metrics
-        runtimeMetrics[descriptor.runtimeID] = categories
+        runtimeMetrics[classifier.runtimeID, default: [:]][category, default: AIModelsMutableMetrics()]
+            .record(item)
     }
 
     func metrics(for descriptorID: String) -> AIModelsMutableMetrics {
@@ -562,67 +557,118 @@ private final class AIModelsObservationAccumulator: @unchecked Sendable {
             huggingFaceRepos: hubRepos
         )
     }
+}
 
-    private func shouldRetainCandidate(
-        _ item: ScannedFileItem,
-        descriptor: AIModelRootDescriptor
-    ) -> Bool {
+/// What the accumulator needs to know about one item besides the item itself.
+private struct AIModelsItemTraits {
+    let isCandidate: Bool
+    let hubFile: AIModelsHubFile?
+    /// `nil` when the item does not count toward storage totals.
+    let category: AIModelStorageCategory?
+}
+
+private struct AIModelsHubFile {
+    let repoPath: String
+    let fileExtension: String
+    let quantization: String?
+    let largeDigest: String?
+}
+
+/// Classifies the items of one root. Paths derived from the root are resolved once, and item URLs
+/// are used as they are because `ScannedFileItem.url` is already standardized.
+private struct AIModelsItemClassifier: Sendable {
+    let id: String
+    let runtimeID: AIModelRuntimeID
+    private let purpose: AIModelRootPurpose
+    private let root: StandardizedPathRoot
+    private let rootComponentCount: Int
+    private let modelRoot: StandardizedPathRoot?
+    private let ollamaInventoryRoots: [StandardizedPathRoot]
+    private let excludedRoots: [StandardizedPathRoot]
+
+    init(_ descriptor: AIModelRootDescriptor) {
+        id = descriptor.id
+        runtimeID = descriptor.runtimeID
+        purpose = descriptor.purpose
+        root = StandardizedPathRoot(descriptor.url)
+        rootComponentCount = descriptor.url.pathComponents.count
+        modelRoot = descriptor.modelRoot.map(StandardizedPathRoot.init)
+        ollamaInventoryRoots = descriptor.modelRoot.map { modelRoot in
+            ["blobs", "manifests"].map {
+                StandardizedPathRoot(modelRoot.appendingPathComponent($0, isDirectory: true))
+            }
+        } ?? []
+        excludedRoots = descriptor.excludedManagedRoots.map(StandardizedPathRoot.init)
+    }
+
+    /// Returns `nil` for items that belong to another root or do not affect the report.
+    func traits(of item: ScannedFileItem) -> AIModelsItemTraits? {
+        let path = item.url.path
+        guard !excludedRoots.contains(where: { $0.contains(path) }) else { return nil }
+
         let ext = item.url.pathExtension.lowercased()
-        switch descriptor.runtimeID {
+        let isCandidate = shouldRetainCandidate(path: path, ext: ext)
+        let isCounted = purpose != .standaloneSearch
+        guard isCandidate || isCounted || runtimeID == .huggingFace else { return nil }
+
+        let components = Array(item.url.pathComponents.dropFirst(rootComponentCount))
+        return AIModelsItemTraits(
+            isCandidate: isCandidate,
+            hubFile: runtimeID == .huggingFace
+                ? hubFile(for: item, components: components, ext: ext)
+                : nil,
+            category: isCounted ? category(path: path, components: components, ext: ext) : nil
+        )
+    }
+
+    private func shouldRetainCandidate(path: String, ext: String) -> Bool {
+        switch runtimeID {
         case .ollama:
-            guard let modelRoot = descriptor.modelRoot else { return false }
-            return AIModelsDiscovery.contains(modelRoot.appendingPathComponent("blobs"), item.url)
-                || AIModelsDiscovery.contains(modelRoot.appendingPathComponent("manifests"), item.url)
+            return ollamaInventoryRoots.contains { $0.contains(path) }
         case .lmStudio:
-            guard let modelRoot = descriptor.modelRoot,
-                  AIModelsDiscovery.contains(modelRoot, item.url) else { return false }
-            return ["gguf", "safetensors", "json"].contains(ext)
-        case .huggingFace:
-            return true
+            return modelRoot?.contains(path) == true && ["gguf", "safetensors", "json"].contains(ext)
         case .standalone:
             return ["gguf", "ggml", "safetensors"].contains(ext)
-        case .llamaCpp:
-            return false
         default:
+            // Hugging Face models are built from repository observations instead of candidates.
             return false
         }
     }
 
-    private func recordHubRepo(_ item: ScannedFileItem, descriptor: AIModelRootDescriptor) {
-        let components = relativeComponents(from: descriptor.url, to: item.url)
-        guard let repoName = components.first, repoName.hasPrefix("models--") else { return }
-        let repoURL = descriptor.url.appendingPathComponent(repoName, isDirectory: true)
-        var observation = hubRepos[repoURL.standardizedFileURL.path] ?? AIModelsHubRepoObservation()
-        observation.metrics.record(item)
-        let ext = item.url.pathExtension.lowercased()
-        if !ext.isEmpty { observation.extensions.insert(ext) }
-        if let quantization = AIModelInventoryParsers.quantizationFromFilename(item.url.lastPathComponent) {
-            observation.quantizations.insert(quantization)
-        }
-        let filename = item.url.lastPathComponent.lowercased()
-        if item.kind == .regular, item.size >= 1_048_576,
-           filename.count == 64, filename.allSatisfy({ $0.isHexDigit }) {
-            observation.largeDigests.insert(filename)
-        }
-        hubRepos[repoURL.standardizedFileURL.path] = observation
+    private func hubFile(
+        for item: ScannedFileItem,
+        components: [String],
+        ext: String
+    ) -> AIModelsHubFile? {
+        guard let repoName = components.first, repoName.hasPrefix("models--") else { return nil }
+        let name = item.url.lastPathComponent
+        let digest = name.lowercased()
+        let isLargeDigest = item.kind == .regular && item.size >= 1_048_576
+            && digest.count == 64 && digest.allSatisfy { $0.isHexDigit }
+        return AIModelsHubFile(
+            repoPath: root.prefix + repoName,
+            fileExtension: ext,
+            quantization: AIModelInventoryParsers.quantizationFromFilename(name),
+            largeDigest: isLargeDigest ? digest : nil
+        )
     }
 
     private func category(
-        for item: ScannedFileItem,
-        descriptor: AIModelRootDescriptor
+        path itemPath: String,
+        components: [String],
+        ext: String
     ) -> AIModelStorageCategory {
-        if descriptor.purpose == .installation { return .runtimes }
-        let components = relativeComponents(from: descriptor.url, to: item.url).map { $0.lowercased() }
+        if purpose == .installation { return .runtimes }
+        let components = components.map { $0.lowercased() }
         let path = components.joined(separator: "/")
-        let ext = item.url.pathExtension.lowercased()
-        switch descriptor.runtimeID {
+        switch runtimeID {
         case .ollama:
             if path.hasPrefix("logs/") || components.first == "logs" { return .logs }
             if path.contains("models/manifests/") || components.first == "manifests" { return .manifests }
             if path.contains("models/blobs/") || components.first == "blobs" { return .weights }
             return .applicationState
         case .lmStudio:
-            if components.first == "models" || descriptor.modelRoot.map({ AIModelsDiscovery.contains($0, item.url) }) == true {
+            if components.first == "models" || modelRoot?.contains(itemPath) == true {
                 if ["gguf", "safetensors", "bin"].contains(ext) { return .weights }
                 return .manifests
             }
@@ -645,13 +691,6 @@ private final class AIModelsObservationAccumulator: @unchecked Sendable {
             return .other
         }
     }
-
-    private func relativeComponents(from root: URL, to child: URL) -> [String] {
-        let rootComponents = root.standardizedFileURL.pathComponents
-        let childComponents = child.standardizedFileURL.pathComponents
-        guard childComponents.count >= rootComponents.count else { return [] }
-        return Array(childComponents.dropFirst(rootComponents.count))
-    }
 }
 
 private struct AIModelsObservationSnapshot: Sendable {
@@ -665,6 +704,13 @@ private struct AIModelsHubRepoObservation: Sendable {
     var extensions: Set<String> = []
     var quantizations: Set<String> = []
     var largeDigests: Set<String> = []
+
+    mutating func record(_ item: ScannedFileItem, file: AIModelsHubFile) {
+        metrics.record(item)
+        if !file.fileExtension.isEmpty { extensions.insert(file.fileExtension) }
+        if let quantization = file.quantization { quantizations.insert(quantization) }
+        if let largeDigest = file.largeDigest { largeDigests.insert(largeDigest) }
+    }
 }
 
 private struct AIModelsMutableMetrics: Equatable, Sendable {

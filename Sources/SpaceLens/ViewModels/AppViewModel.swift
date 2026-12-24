@@ -103,12 +103,16 @@ final class AppViewModel {
     private let scanCoordinator: ScanCoordinator
     private let volumeDiscovery = VolumeDiscovery()
     private let fullDiskAccessChecker: FullDiskAccessChecker
-    private let previousScanStore = PreviousScanStore()
-    private let scanResultFinalizer = ScanResultFinalizer()
+    private let scanResultFinalizer: ScanResultFinalizer
     private var scanSessionStore = ScanSessionStore()
     private var navigationHistory = NavigationHistory<NavigationLocation>()
     @ObservationIgnored private var isUpdatingNavigation = false
     private var previousSummaries: [String: PreviousScanSummary] = [:]
+    /// The session's only read of the saved summaries, or `nil` once they are merged.
+    /// Refreshes wait for it without owning it, so a cancelled refresh cannot lose it.
+    @ObservationIgnored private var savedSummariesTask: Task<[String: PreviousScanSummary], Never>?
+    /// A disk chosen before the saved summaries were read, so whether to offer a scan is unknown.
+    @ObservationIgnored private var volumeAwaitingSavedScan: VolumeInfo?
     @ObservationIgnored private var scanTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var volumeRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var volumeFinalizationTasks: [UUID: Task<Void, Never>] = [:]
@@ -125,6 +129,7 @@ final class AppViewModel {
         aiModelsAndRuntimesAnalyzer: any AIModelsAndRuntimesAnalyzing = AIModelsAndRuntimesAnalyzer(),
         developerStorageAnalyzer: any DeveloperStorageAnalyzing = DeveloperStorageAnalyzer(),
         fullDiskAccessChecker: FullDiskAccessChecker = FullDiskAccessChecker(),
+        previousScanStore: PreviousScanStore = PreviousScanStore(),
         maximumConcurrentActivities: Int = ScanCoordinator.defaultMaximumConcurrentActivities
     ) {
         let scanCoordinator = ScanCoordinator(maximumConcurrentActivities: maximumConcurrentActivities)
@@ -132,6 +137,8 @@ final class AppViewModel {
         self.scanEverythingRunner = scanEverythingRunner
         self.fullDiskAccessChecker = fullDiskAccessChecker
         self.scanCoordinator = scanCoordinator
+        scanResultFinalizer = ScanResultFinalizer(store: previousScanStore)
+        savedSummariesTask = Task.detached(priority: .utility) { previousScanStore.load() }
         aiCodingTools = AICodingToolsStore(
             analyzer: aiCodingToolsAnalyzer,
             scanCoordinator: scanCoordinator
@@ -249,7 +256,6 @@ final class AppViewModel {
         volumeRefreshTask?.cancel()
         isDiscoveringVolumes = true
         let discovery = volumeDiscovery
-        let store = previousScanStore
 
         volumeRefreshTask = Task { [weak self] in
             let startupTask = Task.detached(priority: .userInitiated) {
@@ -257,9 +263,6 @@ final class AppViewModel {
             }
             let volumesTask = Task.detached(priority: .utility) {
                 discovery.mountedVolumes()
-            }
-            let summariesTask = Task.detached(priority: .utility) {
-                store.load()
             }
 
             if let startupVolume = await startupTask.value,
@@ -269,30 +272,53 @@ final class AppViewModel {
             }
 
             let discoveredVolumes = await volumesTask.value
-            let summaries = await summariesTask.value
-            guard let self, !Task.isCancelled else { return }
-            volumes = discoveredVolumes
-            previousSummaries = summaries
+            guard !Task.isCancelled else { return }
+            self?.installDiscoveredVolumes(discoveredVolumes)
 
-            if let selectedVolumeOverview,
-               let refreshedSelection = discoveredVolumes.first(where: {
-                   $0.url.standardizedFileURL.path
-                       == selectedVolumeOverview.url.standardizedFileURL.path
-               }) {
-                self.selectedVolumeOverview = refreshedSelection
-            } else if selectedVolumeOverview == nil {
-                self.selectedVolumeOverview = preferredStartupVolume(in: discoveredVolumes)
+            // The disk list is already usable; only saved scans wait for the archive.
+            if let savedSummariesTask = self?.savedSummariesTask {
+                let savedSummaries = await savedSummariesTask.value
+                guard !Task.isCancelled else { return }
+                self?.installSavedSummaries(savedSummaries)
             }
-            updatePreviousScanPresentation()
-            if selectedSection == .storage, !isScanning, result == nil, let selectedVolumeOverview {
-                // Refreshing mounted-volume metadata is not user navigation.
-                isUpdatingNavigation = true
-                presentActiveOrStoredScan(for: selectedVolumeOverview)
-                isUpdatingNavigation = false
-            }
-            isDiscoveringVolumes = false
-            volumeRefreshTask = nil
+            self?.finishVolumeRefresh()
         }
+    }
+
+    private func installDiscoveredVolumes(_ discoveredVolumes: [VolumeInfo]) {
+        volumes = discoveredVolumes
+        if let selectedVolumeOverview,
+           let refreshedSelection = discoveredVolumes.first(where: {
+               $0.url.standardizedFileURL.path
+                   == selectedVolumeOverview.url.standardizedFileURL.path
+           }) {
+            self.selectedVolumeOverview = refreshedSelection
+        } else if selectedVolumeOverview == nil {
+            self.selectedVolumeOverview = preferredStartupVolume(in: discoveredVolumes)
+        }
+    }
+
+    private func installSavedSummaries(_ savedSummaries: [String: PreviousScanSummary]) {
+        previousSummaries = PreviousScanStore.merging(saved: savedSummaries, into: previousSummaries)
+        savedSummariesTask = nil
+    }
+
+    private func finishVolumeRefresh() {
+        updatePreviousScanPresentation()
+        let awaitingVolume = volumeAwaitingSavedScan
+        volumeAwaitingSavedScan = nil
+        if selectedSection == .storage, !isScanning, result == nil, let selectedVolumeOverview {
+            // Refreshing mounted-volume metadata is not user navigation.
+            isUpdatingNavigation = true
+            let isPresented = presentActiveOrStoredScan(for: selectedVolumeOverview)
+            isUpdatingNavigation = false
+            if !isPresented, awaitingVolume?.id == selectedVolumeOverview.id,
+               !isInScanEverything(selectedVolumeOverview) {
+                requestRescanConfirmation(for: selectedVolumeOverview)
+            }
+        }
+        isDiscoveringVolumes = false
+        volumeRefreshTask = nil
     }
 
     func requestDiscScan() {
@@ -454,7 +480,9 @@ final class AppViewModel {
             return
         }
         showVolumeOverview(volume)
-        if !isInScanEverything(volume) {
+        if savedSummariesTask != nil {
+            volumeAwaitingSavedScan = volume
+        } else if !isInScanEverything(volume) {
             requestRescanConfirmation(for: volume)
         }
     }
@@ -572,6 +600,7 @@ final class AppViewModel {
         pendingFullDiskOperation = nil
         pendingScanEverythingPlan = nil
         pendingRescanVolume = nil
+        volumeAwaitingSavedScan = nil
         presentedScanPath = nil
         result = nil
         navigationPath = []

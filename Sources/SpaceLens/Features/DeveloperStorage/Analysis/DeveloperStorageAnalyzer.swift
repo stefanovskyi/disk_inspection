@@ -367,17 +367,17 @@ private final class DeveloperStorageObservationAccumulator: @unchecked Sendable 
 private final class DeveloperLocationAccumulator: @unchecked Sendable {
     private let lock = NSLock()
     private let owner: DeveloperStorageObservationAccumulator
-    private let descriptor: DeveloperArtifactDescriptor
+    private let matcher: DeveloperArtifactMatcher
     private var metrics = DeveloperLocationMetrics()
 
     init(owner: DeveloperStorageObservationAccumulator, descriptor: DeveloperArtifactDescriptor) {
         self.owner = owner
-        self.descriptor = descriptor
+        matcher = DeveloperArtifactMatcher(descriptor)
     }
 
     func record(_ item: ScannedFileItem) {
         let isUnique = owner.classify(item)
-        let kind = descriptor.category(for: item.url)
+        let kind = matcher.category(for: item.url)
         lock.lock()
         metrics.record(item, kind: kind, isUnique: isUnique)
         lock.unlock()

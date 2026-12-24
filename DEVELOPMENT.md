@@ -89,13 +89,15 @@ Downloaded-build instructions belong in the release notes and in the README. Use
 
 ## Performance benchmarks
 
-Run the optimized synthetic scanner and chart-layout fixtures:
+Run the optimized synthetic scanner, chart-layout, and analyzer fixtures:
 
 ```bash
 make benchmark
 ```
 
 Reports are written as timestamped JSON and CSV files in `BenchmarkResults/`. They record the Git state, toolchain, hardware, fixture configuration, timings, memory use, and scanner diagnostics. The default fixtures include sequential and bounded-parallel synthetic multi-volume runs; those entries also record global directory-reader concurrency and cancel-all latency.
+
+The default fixtures also time the AI Coding Tools, Developer Storage, and AI Models analyses against generated home folders (`ai-coding-tools`, `developer-storage`, `ai-models`), and preparing a finished scan for saving (`scan-summary`). They report their time as scan time and have no layout time. To compare with a report made before these fixtures existed, set `SPACELENS_BENCHMARK_FIXTURES=flat,deep,mixed,provider,multi-volume`.
 
 Run three read-only startup-disk scans with:
 

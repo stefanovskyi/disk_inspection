@@ -680,7 +680,8 @@ final class DiskScannerTests: XCTestCase {
         let artifactPaths = Set(artifactRecorder.items.map { $0.url.path })
         XCTAssertTrue(artifactPaths.contains(modules.path))
         XCTAssertFalse(artifactPaths.contains(dependency.path))
-        XCTAssertTrue(artifactPaths.contains(nestedSource.path))
+        XCTAssertTrue(artifactPaths.contains(source.path))
+        XCTAssertEqual(artifactResult.scan.itemsScanned, 5)
         XCTAssertFalse(artifactResult.wasTruncated)
 
         let budgetRecorder = ScannedItemRecorder()
@@ -691,7 +692,82 @@ final class DiskScannerTests: XCTestCase {
             onItem: { budgetRecorder.record($0) }
         )
         XCTAssertTrue(budgetResult.wasTruncated)
-        XCTAssertFalse(Set(budgetRecorder.items.map { $0.url.path }).contains(nestedSource.path))
+        XCTAssertTrue(Set(budgetRecorder.items.map { $0.url.path }).contains(source.path))
+        XCTAssertEqual(budgetResult.scan.itemsScanned, 5, "The file below the depth limit must not be visited")
+    }
+
+    func testDirectoryDiscoveryCountsButDoesNotEmitRegularFiles() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SpaceLensDiscoveryItems-\(UUID().uuidString)", isDirectory: true)
+        let nested = root.appendingPathComponent("Nested", isDirectory: true)
+        let isolated = root.appendingPathComponent("Isolated", isDirectory: true)
+        let link = nested.appendingPathComponent("link")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: isolated, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for directory in [root, nested, isolated] {
+            try Data(repeating: 0x41, count: 4_096).write(to: directory.appendingPathComponent("file.bin"))
+        }
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: isolated)
+
+        let scanner = DiskScanner(shouldIsolateSubtree: { $0.lastPathComponent == "Isolated" })
+        let discoveryRecorder = ScannedItemRecorder()
+        let discovery = try await scanner.scanForDirectories(
+            url: root,
+            pruningDirectoryNames: [],
+            onItem: { discoveryRecorder.record($0) }
+        )
+        let fullRecorder = ScannedItemRecorder()
+        let full = try await scanner.scan(url: root, onItem: { fullRecorder.record($0) })
+
+        XCTAssertEqual(
+            discoveryRecorder.items.map { $0.url.path }.sorted(),
+            [root.path, isolated.path, nested.path, link.path].sorted()
+        )
+        XCTAssertEqual(fullRecorder.items.count, 7)
+        XCTAssertEqual(discovery.scan.itemsScanned, 7)
+        XCTAssertEqual(discovery.scan.itemsScanned, full.itemsScanned)
+        XCTAssertEqual(discovery.scan.unreadableItems, full.unreadableItems)
+        XCTAssertEqual(discovery.scan.root.size, full.root.size)
+    }
+
+    func testItemURLsArePlainPathsBelowStandardizedRoot() async throws {
+        let container = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SpaceLensItemURLs-\(UUID().uuidString)", isDirectory: true)
+            .standardizedFileURL
+        let root = container.appendingPathComponent("ro ot #1 100%25 ?;e\u{301}", isDirectory: true)
+        let relativePaths = ["di r%20#?", "di r%20#?/~fi:le", "di r%20#?/\u{301}mark", "..hidden", "link"]
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent(relativePaths[0], isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        defer { try? FileManager.default.removeItem(at: container) }
+        for path in relativePaths[1...3] {
+            try Data([0x41]).write(to: root.appendingPathComponent(path))
+        }
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("link"),
+            withDestinationURL: root.appendingPathComponent(relativePaths[0])
+        )
+        let expected = Set([root.path] + relativePaths.map { "\(root.path)/\($0)" })
+
+        // Both spellings standardize to the same root, and FileManager returns
+        // entries below /private/var for a directory below /var.
+        let unstandardizedRoots = [
+            URL(fileURLWithPath: "/private\(root.path)", isDirectory: true),
+            URL(fileURLWithPath: "\(container.path)/../\(container.lastPathComponent)/\(root.lastPathComponent)")
+        ]
+        let customReader = DiskScanner(directoryReader: { url, keys in
+            try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: keys)
+        })
+        for scanner in [DiskScanner(), customReader] {
+            for scanRoot in unstandardizedRoots {
+                let recorder = ScannedItemRecorder()
+                _ = try await scanner.scan(url: scanRoot, onItem: { recorder.record($0) })
+                XCTAssertEqual(recorder.items.count, expected.count)
+                XCTAssertEqual(Set(recorder.items.map { $0.url.path }), expected)
+            }
+        }
     }
 }
 

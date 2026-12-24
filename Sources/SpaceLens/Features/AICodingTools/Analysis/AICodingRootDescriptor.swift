@@ -36,20 +36,7 @@ struct AICodingRootDescriptor: Equatable, Sendable {
     var id: String { "\(toolID.rawValue)|\(url.standardizedFileURL.path)" }
 
     func category(for itemURL: URL) -> AICodingStorageCategory {
-        let rootComponents = url.standardizedFileURL.pathComponents
-        let itemComponents = itemURL.standardizedFileURL.pathComponents
-        guard itemComponents.count >= rootComponents.count else { return defaultCategory }
-        let relativeComponents = Array(itemComponents.dropFirst(rootComponents.count))
-        return rules.enumerated()
-            .filter { $0.element.matches(relativeComponents) }
-            .sorted { left, right in
-                if left.element.components.count == right.element.components.count {
-                    return left.offset < right.offset
-                }
-                return left.element.components.count > right.element.components.count
-            }
-            .first?
-            .element.category ?? defaultCategory
+        AICodingRootMatcher(self).category(for: itemURL.standardizedFileURL.pathComponents)
     }
 
     func standardized() -> Self {
@@ -107,5 +94,52 @@ struct AICodingRootDescriptor: Equatable, Sendable {
                 result[path] = entry.value
             }
         }
+    }
+}
+
+/// A descriptor prepared for matching many items: its root and rule order are resolved once.
+struct AICodingRootMatcher: Sendable {
+    let id: String
+    let root: StandardizedPathRoot
+    private let rootComponentCount: Int
+    private let rulesByPrecedence: [AICodingPathRule]
+    private let defaultCategory: AICodingStorageCategory
+
+    init(_ descriptor: AICodingRootDescriptor) {
+        id = descriptor.id
+        root = StandardizedPathRoot(descriptor.url)
+        rootComponentCount = descriptor.url.standardizedFileURL.pathComponents.count
+        rulesByPrecedence = descriptor.rules.enumerated()
+            .sorted { left, right in
+                if left.element.components.count == right.element.components.count {
+                    return left.offset < right.offset
+                }
+                return left.element.components.count > right.element.components.count
+            }
+            .map(\.element)
+        defaultCategory = descriptor.defaultCategory
+    }
+
+    /// `itemComponents` are the path components of a standardized item URL.
+    func category(for itemComponents: [String]) -> AICodingStorageCategory {
+        guard itemComponents.count >= rootComponentCount else { return defaultCategory }
+        let relativeComponents = Array(itemComponents.dropFirst(rootComponentCount))
+        return rulesByPrecedence.first { $0.matches(relativeComponents) }?.category ?? defaultCategory
+    }
+}
+
+/// A directory prepared for repeated containment checks against already standardized paths.
+struct StandardizedPathRoot: Sendable {
+    let path: String
+    /// The path with a trailing slash, so a sibling sharing the name's beginning never matches.
+    let prefix: String
+
+    init(_ url: URL) {
+        path = url.standardizedFileURL.path
+        prefix = path == "/" ? path : path + "/"
+    }
+
+    func contains(_ standardizedPath: String) -> Bool {
+        standardizedPath == path || standardizedPath.hasPrefix(prefix)
     }
 }

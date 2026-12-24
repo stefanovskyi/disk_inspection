@@ -144,6 +144,9 @@ struct DiskScanner: Sendable {
     /// treating matching child directories as opaque discovery candidates.
     /// The candidate directory itself is emitted through `onItem`, but its
     /// descendants are not visited.
+    ///
+    /// Regular files are counted in progress and results but never emitted
+    /// through `onItem`; directories, symbolic links, and other items are.
     func scanForDirectories(
         url: URL,
         pruningDirectoryNames: Set<String>,
@@ -363,7 +366,8 @@ struct DiskScanner: Sendable {
                 path: { url.path }
             ) else { throw CancellationError() }
             guard session.recordObservation(
-                ScannedFileItem(url: url, metadata: metadata),
+                at: url,
+                metadata: metadata,
                 activityMonitor: activityMonitor
             ) else { throw CancellationError() }
             if isDirectory {
@@ -386,7 +390,8 @@ struct DiskScanner: Sendable {
                 path: { url.path }
             ) else { throw CancellationError() }
             guard session.recordObservation(
-                ScannedFileItem(url: url, metadata: metadata),
+                at: url,
+                metadata: metadata,
                 activityMonitor: activityMonitor
             ) else { throw CancellationError() }
             return FileNodeSnapshot(
@@ -425,7 +430,8 @@ struct DiskScanner: Sendable {
             path: { url.path }
         ) else { throw CancellationError() }
         guard session.recordObservation(
-            ScannedFileItem(url: url, metadata: metadata),
+            at: url,
+            metadata: metadata,
             activityMonitor: activityMonitor
         ) else { throw CancellationError() }
         session.diagnostics.recordDirectory()
@@ -500,10 +506,8 @@ struct DiskScanner: Sendable {
                 path: { entry.url(relativeTo: url).path }
             ) else { throw CancellationError() }
             guard session.recordObservation(
-                ScannedFileItem(
-                    url: entry.url(relativeTo: url),
-                    metadata: entryMetadata
-                ),
+                at: entry.url(relativeTo: url),
+                metadata: entryMetadata,
                 activityMonitor: activityMonitor
             ) else { throw CancellationError() }
             if !entryMetadata.isReadable {
@@ -534,9 +538,11 @@ struct DiskScanner: Sendable {
                 let urls = try directoryReader(url, [])
                 for entryURL in urls {
                     session.diagnostics.recordFallbackLstat()
+                    // FileManager resolves /var to /private/var, so entries from
+                    // a custom reader need not be below the standardized root.
                     try consumeEntry(
                         LowLevelDirectoryEntry(
-                            url: entryURL,
+                            url: entryURL.standardizedFileURL,
                             metadata: try? LowLevelMetadataReader.metadata(at: entryURL)
                         )
                     )
@@ -605,11 +611,12 @@ struct DiskScanner: Sendable {
                             measuredDirectItems += 1
                             total = addingWithoutOverflow(total, completedChild.size)
                             totalItems = addingWithoutOverflow(totalItems, completedChild.itemCount)
-                            let childURL = url.appendingPathComponent(completedChild.name)
                             retainedChildren.insert(
                                 RetainedNodeCandidate(
                                     node: completedChild,
-                                    isPriority: session.shouldPrioritize(childURL)
+                                    isPriority: session.shouldPrioritize(
+                                        url.appendingPathComponent(completedChild.name, isDirectory: true)
+                                    )
                                 )
                             )
                         }
@@ -691,11 +698,12 @@ struct DiskScanner: Sendable {
                 measuredDirectItems += 1
                 total = addingWithoutOverflow(total, child.size)
                 totalItems = addingWithoutOverflow(totalItems, child.itemCount)
-                let childURL = url.appendingPathComponent(child.name)
                 retainedChildren.insert(
                     RetainedNodeCandidate(
                         node: child,
-                        isPriority: session.shouldPrioritize(childURL)
+                        isPriority: session.shouldPrioritize(
+                            url.appendingPathComponent(child.name, isDirectory: true)
+                        )
                     )
                 )
             }
@@ -917,6 +925,8 @@ struct DiskScanner: Sendable {
 }
 
 struct ScannedFileItem: Sendable {
+    /// The standardized scan root followed by the item's path below it. It is
+    /// stored as passed, because standardizing every item is slow.
     let url: URL
     let kind: LowLevelFileKind
     let size: Int64
@@ -925,7 +935,7 @@ struct ScannedFileItem: Sendable {
     let modificationDate: Date?
 
     init(url: URL, metadata: LowLevelFileMetadata) {
-        self.url = url.standardizedFileURL
+        self.url = url
         kind = metadata.kind
         size = metadata.isReadable && metadata.kind != .directory ? metadata.size : 0
         identity = metadata.identity
@@ -938,7 +948,7 @@ struct ScannedFileItem: Sendable {
         kind: LowLevelFileKind = .other
     ) -> Self {
         Self(
-            url: url.standardizedFileURL,
+            url: url,
             kind: kind,
             size: 0,
             identity: nil,
@@ -1123,8 +1133,24 @@ private final class ScanSession: @unchecked Sendable {
 
     func shouldPruneDirectory(at url: URL) -> Bool {
         if discoveryLimiter?.shouldPrune(url) == true { return true }
+        guard !pruningDirectoryNames.isEmpty else { return false }
         return url.standardizedFileURL.path != rootURL.path
             && pruningDirectoryNames.contains(url.lastPathComponent)
+    }
+
+    /// Skips regular files during discovery scans, before their URL is built.
+    func recordObservation(
+        at url: @autoclosure () -> URL,
+        metadata: LowLevelFileMetadata,
+        activityMonitor: ScanActivityMonitor?
+    ) -> Bool {
+        if discoveryLimiter != nil, metadata.kind == .regular {
+            return activityMonitor?.isActive != false
+        }
+        return recordObservation(
+            ScannedFileItem(url: url(), metadata: metadata),
+            activityMonitor: activityMonitor
+        )
     }
 
     @discardableResult

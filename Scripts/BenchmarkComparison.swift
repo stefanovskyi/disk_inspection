@@ -497,6 +497,7 @@ enum BenchmarkReportComparator {
             $0 == "mixed"
                 || $0 == "mixed-live-preview"
                 || $0 == "mixed-counts-only"
+                || $0 == "scan-summary"
                 || $0 == "multi-volume"
         }) {
             compare("mixed depth", baseline.configuration.mixedDepth, candidate.configuration.mixedDepth)

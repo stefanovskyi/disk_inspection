@@ -18,10 +18,12 @@ struct FileNode: Identifiable, Equatable, Sendable {
 
     private final class Storage: @unchecked Sendable {
         let rootURL: URL
+        let rootPath: String
         let records: [Record]
 
         init(rootURL: URL, snapshot: FileNodeSnapshot) {
             self.rootURL = rootURL.standardizedFileURL
+            rootPath = self.rootURL.path
             var records: [Record] = []
 
             func record(for node: FileNodeSnapshot, parentIndex: Int) -> Record {
@@ -99,9 +101,8 @@ struct FileNode: Identifiable, Equatable, Sendable {
 
     private var record: Record { storage.records[index] }
 
-    var url: URL {
-        guard index != 0 else { return storage.rootURL }
-
+    /// Names from the scan root down to this node. Aggregates resolve to their parent.
+    private var pathComponents: [String] {
         var components: [String] = []
         var currentIndex = index
         while currentIndex > 0 {
@@ -111,9 +112,21 @@ struct FileNode: Identifiable, Equatable, Sendable {
             }
             currentIndex = current.parentIndex
         }
+        return components.reversed()
+    }
 
-        return components.reversed().reduce(storage.rootURL) { partialURL, component in
-            partialURL.appendingPathComponent(component)
+    /// Built from the scanned flags. Leaving out `isDirectory` would make Foundation
+    /// look up every component on disk, which can stall on a sleeping volume.
+    var url: URL {
+        guard index != 0 else { return storage.rootURL }
+
+        let components = pathComponents
+        let lastIsDirectory = isDirectory || isAggregate
+        return components.indices.reduce(storage.rootURL) { partialURL, position in
+            partialURL.appendingPathComponent(
+                components[position],
+                isDirectory: position < components.count - 1 || lastIsDirectory
+            )
         }
     }
 
@@ -131,9 +144,25 @@ struct FileNode: Identifiable, Equatable, Sendable {
         return childRange.map { FileNode(storage: storage, index: $0) }
     }
 
+    /// Read on every view update, so it is joined from strings without any URL work.
     var id: String {
-        let path = url.path
+        let components = pathComponents
+        var path = storage.rootPath
+        if !components.isEmpty {
+            if path == "/" { path = "" }
+            for component in components {
+                path += "/"
+                path += Self.fileSystemName(component)
+            }
+        }
         return isAggregate ? "\(path)#spacelens-aggregate" : path
+    }
+
+    /// `URL.path` spells accents the way the filesystem API does. Matching it keeps ids
+    /// byte-identical to paths, which chart colors are hashed from. This reads no disk.
+    private static func fileSystemName(_ name: String) -> String {
+        guard !name.utf8.allSatisfy({ $0 < 0x80 }) else { return name }
+        return String(cString: (name as NSString).fileSystemRepresentation)
     }
 
     var sortedChildren: [FileNode] {

@@ -68,19 +68,16 @@ struct PreviousScanNode: Codable, Equatable, Sendable {
             return
         }
 
-        let ordinaryChildren = node.sortedChildren.filter { !$0.isAggregate }
-        let retainedChildren = Array(ordinaryChildren.prefix(childLimit))
-        var capturedChildren = retainedChildren.map {
+        let sortedChildren = node.sortedChildren
+        let ordinaryChildren = sortedChildren.filter { !$0.isAggregate }
+        var capturedChildren = ordinaryChildren.prefix(childLimit).map {
             PreviousScanNode(
                 capturing: $0,
                 remainingDepth: remainingDepth - 1,
                 childLimit: childLimit
             )
         }
-        let retainedIDs = Set(retainedChildren.map(\.id))
-        let omittedChildren = node.children.filter {
-            $0.isAggregate || !retainedIDs.contains($0.id)
-        }
+        let omittedChildren = sortedChildren.filter(\.isAggregate) + ordinaryChildren.dropFirst(childLimit)
         let omittedSize = omittedChildren.reduce(Int64(0)) {
             Self.addingWithoutOverflow($0, $1.size)
         }

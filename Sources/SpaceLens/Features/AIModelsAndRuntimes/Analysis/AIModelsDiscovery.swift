@@ -261,11 +261,7 @@ enum AIModelsDiscovery {
     }
 
     static func contains(_ parent: URL, _ child: URL) -> Bool {
-        let parentPath = parent.standardizedFileURL.path
-        let childPath = child.standardizedFileURL.path
-        if parentPath == childPath { return true }
-        if parentPath == "/" { return childPath.hasPrefix("/") }
-        return childPath.hasPrefix(parentPath + "/")
+        StandardizedPathRoot(parent).contains(child.standardizedFileURL.path)
     }
 
     private static func configuredLMStudioModelRoot(home: URL) -> URL? {

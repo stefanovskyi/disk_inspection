@@ -410,6 +410,101 @@ final class AICodingToolsAnalyzerTests: XCTestCase {
         XCTAssertEqual(Set(tool.locations.map(\.id)).count, tool.locations.count)
     }
 
+    func testAnalyzerPrefersLongerRulesAndThenDeclarationOrder() async throws {
+        let root = temporaryDirectory(named: "RulePrecedence")
+        defer { try? FileManager.default.removeItem(at: root) }
+        for path in ["data/plain.bin", "data/task/logs/run.log", "tie/file.bin", "loose.bin"] {
+            try writeFile(at: root.appendingPathComponent(path))
+        }
+
+        let descriptor = AICodingRootDescriptor(
+            toolID: .codex,
+            name: "Precedence fixture",
+            url: root,
+            explanation: "Test fixture",
+            defaultCategory: .other,
+            rules: [
+                .init("data", category: .artifacts),
+                .init("data/*/logs", category: .logs),
+                .init("t*", category: .caches),
+                .init("tie", category: .configuration)
+            ]
+        )
+        let report = try await AICodingToolsAnalyzer(rootDescriptors: [descriptor])
+            .analyze(request: request(at: root))
+
+        XCTAssertEqual(itemCounts(in: report, tool: .codex), [
+            .artifacts: 3, // data, data/plain.bin, data/task
+            .logs: 2, // data/task/logs, data/task/logs/run.log
+            .caches: 2, // tie, tie/file.bin: the first of two equally long rules
+            .other: 2 // the root itself, loose.bin
+        ])
+    }
+
+    func testRootDoesNotCaptureSiblingSharingItsNamePrefix() async throws {
+        let root = temporaryDirectory(named: "SiblingPrefix")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let claude = root.appendingPathComponent(".claude", isDirectory: true)
+        let other = root.appendingPathComponent(".claude-other", isDirectory: true)
+        try writeFile(at: claude.appendingPathComponent("a.bin"))
+        try writeFile(at: other.appendingPathComponent("b.bin"))
+        try writeFile(at: other.appendingPathComponent("c.bin"))
+
+        func descriptor(_ toolID: AICodingToolID, _ url: URL) -> AICodingRootDescriptor {
+            AICodingRootDescriptor(
+                toolID: toolID,
+                name: url.lastPathComponent,
+                url: url,
+                explanation: "Test fixture",
+                defaultCategory: .other,
+                rules: []
+            )
+        }
+        // The Cursor root makes one scan cover both siblings.
+        let report = try await AICodingToolsAnalyzer(rootDescriptors: [
+            descriptor(.cursor, root),
+            descriptor(.claudeCode, claude),
+            descriptor(.codex, other)
+        ]).analyze(request: request(at: root))
+
+        XCTAssertEqual(itemCounts(in: report, tool: .claudeCode), [.other: 2])
+        XCTAssertEqual(itemCounts(in: report, tool: .codex), [.other: 3])
+        XCTAssertEqual(itemCounts(in: report, tool: .cursor), [.other: 6])
+    }
+
+    func testNestedRootsOfDifferentToolsApplyTheirOwnRules() async throws {
+        let root = temporaryDirectory(named: "NestedRules")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let nested = root.appendingPathComponent("agents/nested", isDirectory: true)
+        try writeFile(at: root.appendingPathComponent("logs/outer.log"))
+        try writeFile(at: nested.appendingPathComponent("logs/inner.log"))
+
+        func descriptor(
+            _ toolID: AICodingToolID,
+            _ url: URL,
+            rules: [AICodingPathRule]
+        ) -> AICodingRootDescriptor {
+            AICodingRootDescriptor(
+                toolID: toolID,
+                name: url.lastPathComponent,
+                url: url,
+                explanation: "Test fixture",
+                defaultCategory: .other,
+                rules: rules
+            )
+        }
+        let report = try await AICodingToolsAnalyzer(rootDescriptors: [
+            descriptor(.cursor, root, rules: [
+                .init("logs", category: .logs),
+                .init("agents", category: .artifacts)
+            ]),
+            descriptor(.codex, nested, rules: [.init("logs", category: .conversations)])
+        ]).analyze(request: request(at: root))
+
+        XCTAssertEqual(itemCounts(in: report, tool: .cursor), [.other: 1, .logs: 2, .artifacts: 4])
+        XCTAssertEqual(itemCounts(in: report, tool: .codex), [.other: 1, .conversations: 2])
+    }
+
     func testKnownNestedRootSurvivesBoundedCompaction() async throws {
         let root = temporaryDirectory(named: "PriorityRetention")
         let nested = root.appendingPathComponent("known-tool-root", isDirectory: true)
@@ -749,6 +844,22 @@ final class AICodingToolsAnalyzerTests: XCTestCase {
         )
         XCTAssertEqual(location.status, .stalled)
         XCTAssertEqual(report.issueCount, 1)
+    }
+
+    private func writeFile(at url: URL) throws {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data(repeating: 0x41, count: 4_096).write(to: url)
+    }
+
+    private func itemCounts(
+        in report: AICodingToolsReport,
+        tool toolID: AICodingToolID
+    ) -> [AICodingStorageCategory: Int] {
+        let categories = report.tools.first { $0.id == toolID }?.locations.flatMap(\.categories) ?? []
+        return categories.reduce(into: [:]) { $0[$1.category, default: 0] += $1.itemCount }
     }
 
     private func temporaryDirectory(named name: String) -> URL {
