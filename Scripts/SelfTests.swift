@@ -1937,10 +1937,22 @@ struct SpaceLensSelfTests {
             denied.status() == .needsUserApproval,
             "Full Disk Access was not rechecked for the next activity"
         )
+        let locations = FullDiskAccessChecker.protectedLocations(homeDirectory: exampleHome)
         try expect(
-            FullDiskAccessChecker.protectedDatabaseURL(homeDirectory: exampleHome).path
-                == "/Users/example/Library/Application Support/com.apple.TCC/TCC.db",
+            !locations.map(\.path).contains("/Library/Application Support/com.apple.TCC/TCC.db"),
             "Full Disk Access used a system probe that can be readable without authorization"
+        )
+        try expect(
+            FullDiskAccessChecker.isAccessGranted(probing: locations) {
+                $0.lastPathComponent == "TCC.db" ? .inconclusive : .opened
+            },
+            "A missing privacy database hid available Full Disk Access"
+        )
+        try expect(
+            !FullDiskAccessChecker.isAccessGranted(probing: locations) {
+                $0.lastPathComponent == "Safari" ? .denied : .opened
+            },
+            "A refused protected folder did not request Full Disk Access"
         )
     }
 
